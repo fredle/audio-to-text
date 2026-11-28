@@ -4,11 +4,19 @@
 # GGML_NATIVE is off so the build never depends on the CPU of the machine
 # that compiles it (a CI runner with AVX-512 would make an exe that crashes
 # elsewhere). AVX2, FMA and F16C are on every CPU Windows 11 supports.
+# /MT matches crt-static below: whisper.cpp must be compiled against the
+# same (static) C runtime the exe links.
 [env]
-CMAKE_C_FLAGS_RELEASE = "/MD /O2 /Ob2 /DNDEBUG"
-CMAKE_CXX_FLAGS_RELEASE = "/MD /O2 /Ob2 /DNDEBUG"
+CMAKE_C_FLAGS_RELEASE = "/MT /O2 /Ob2 /DNDEBUG"
+CMAKE_CXX_FLAGS_RELEASE = "/MT /O2 /Ob2 /DNDEBUG"
 GGML_NATIVE = "OFF"
 GGML_AVX = "ON"
 GGML_AVX2 = "ON"
 GGML_FMA = "ON"
 GGML_F16C = "ON"
+
+# Link the C and C++ runtimes into the exe, so it does not need the Visual
+# C++ Redistributable (VCRUNTIME140.dll, MSVCP140.dll) on the user's machine.
+# The Store flags an undisclosed dependency on it (policy 10.2.4.1).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
