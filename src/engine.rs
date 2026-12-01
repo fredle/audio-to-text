@@ -64,17 +64,6 @@ pub enum Failure {
     Other(String),
 }
 
-impl Failure {
-    pub fn message(&self) -> String {
-        match self {
-            Failure::NoAudio => "This file has no sound to transcribe.".to_owned(),
-            Failure::Unreadable => "Windows can't read the sound in this file. It may be damaged, or need a video extension from the Microsoft Store (such as HEVC or AV1).".to_owned(),
-            Failure::Model => "The speech model wouldn't load, so it was removed. Press Transcribe to download it again.".to_owned(),
-            Failure::Other(e) => format!("Transcription stopped with an error: {e}"),
-        }
-    }
-}
-
 impl From<DecodeError> for Failure {
     fn from(e: DecodeError) -> Self {
         match e {
@@ -332,10 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn every_failure_says_what_to_do() {
-        for f in [Failure::NoAudio, Failure::Unreadable, Failure::Model, Failure::Other("x".into())] {
-            assert!(f.message().ends_with('.') || f.message().ends_with(')') || f.message().ends_with('x'));
-        }
+    fn decode_errors_become_failures() {
         assert_eq!(Failure::from(DecodeError::NoAudio), Failure::NoAudio);
     }
 }
@@ -358,7 +344,7 @@ mod e2e {
         if !model.is_ready() {
             let started = std::time::Instant::now();
             crate::model::download(model, &Default::default())
-                .map_err(|e| e.message())
+                .map_err(|e| format!("{e:?}"))
                 .expect("model download");
             println!("model downloaded in {:.0} s", started.elapsed().as_secs_f64());
         }

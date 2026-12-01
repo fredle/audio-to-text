@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::i18n::{Strings, fill};
+
 /// One stretch of speech as Whisper heard it. `text` keeps Whisper's own
 /// leading space, so languages written without spaces join correctly.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,27 +287,33 @@ pub fn remaining(elapsed_secs: f64, fraction: f32) -> Option<f64> {
     Some(elapsed_secs * (1.0 - fraction) / fraction)
 }
 
-pub fn format_remaining(secs: f64) -> String {
+pub fn format_remaining(secs: f64, t: &Strings) -> String {
     let minutes = (secs / 60.0).round() as u64;
     if secs < 50.0 {
-        "Less than a minute left".to_owned()
+        t.left_less.to_owned()
     } else if minutes < 60 {
-        format!("About {} min left", minutes.max(1))
+        fill(t.left_min, &[("n", &minutes.max(1).to_string())])
     } else {
-        format!("About {} h {} min left", minutes / 60, minutes % 60)
+        fill(
+            t.left_h_min,
+            &[("h", &(minutes / 60).to_string()), ("m", &(minutes % 60).to_string())],
+        )
     }
 }
 
 /// A recording's length: `35 s`, `42 min`, `1 h 05 min`.
-pub fn format_length(secs: f64) -> String {
+pub fn format_length(secs: f64, t: &Strings) -> String {
     let total = secs.round() as u64;
     if total < 60 {
-        format!("{total} s")
+        fill(t.len_s, &[("n", &total.to_string())])
     } else if total < 3600 {
-        format!("{} min", (total + 30) / 60)
+        fill(t.len_min, &[("n", &((total + 30) / 60).to_string())])
     } else {
         let minutes = (total + 30) / 60;
-        format!("{} h {:02} min", minutes / 60, minutes % 60)
+        fill(
+            t.len_h_min,
+            &[("h", &(minutes / 60).to_string()), ("m", &format!("{:02}", minutes % 60))],
+        )
     }
 }
 
@@ -334,6 +342,10 @@ pub fn is_media(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn en() -> &'static Strings {
+        crate::i18n::Lang::En.strings()
+    }
 
     fn seg(start: u64, end: u64, text: &str) -> Segment {
         Segment::new(start, end, text)
@@ -482,16 +494,16 @@ mod tests {
         assert_eq!(remaining(60.0, 0.01), None);
         assert_eq!(remaining(2.0, 0.5), None);
         assert_eq!(remaining(100.0, 0.25), Some(300.0));
-        assert_eq!(format_remaining(20.0), "Less than a minute left");
-        assert_eq!(format_remaining(300.0), "About 5 min left");
-        assert_eq!(format_remaining(4_980.0), "About 1 h 23 min left");
+        assert_eq!(format_remaining(20.0, en()), "Less than a minute left");
+        assert_eq!(format_remaining(300.0, en()), "About 5 min left");
+        assert_eq!(format_remaining(4_980.0, en()), "About 1 h 23 min left");
     }
 
     #[test]
     fn lengths_and_sizes_read_naturally() {
-        assert_eq!(format_length(35.2), "35 s");
-        assert_eq!(format_length(42.0 * 60.0), "42 min");
-        assert_eq!(format_length(3_900.0), "1 h 05 min");
+        assert_eq!(format_length(35.2, en()), "35 s");
+        assert_eq!(format_length(42.0 * 60.0, en()), "42 min");
+        assert_eq!(format_length(3_900.0, en()), "1 h 05 min");
         assert_eq!(format_mb(181 * 1024 * 1024), "181 MB");
     }
 

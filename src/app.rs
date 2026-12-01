@@ -16,6 +16,7 @@ use eframe::egui::{
 
 use crate::decode::{self, DecodeError};
 use crate::engine::{self, Event, Failure, Job, JobProgress, Outcome};
+use crate::i18n::{Lang, Strings, fill};
 use crate::license;
 use crate::model::{self, DownloadError, DownloadProgress, Model};
 use crate::shots::Shots;
@@ -73,7 +74,7 @@ enum ItemState {
     Done,
     /// Stopped on request; the text so far is kept.
     Stopped,
-    Failed(String),
+    Failed(Failure),
 }
 
 struct Item {
@@ -186,8 +187,11 @@ struct Saved {
 }
 
 /// A short message about files that were not added.
-struct Notice {
-    text: String,
+enum Notice {
+    /// One file, by name.
+    One(String),
+    /// This many files.
+    Many(usize),
 }
 
 pub struct App {
@@ -195,6 +199,9 @@ pub struct App {
     version: String,
     /// "What would make this better?" (src/feedback.rs).
     feedback: crate::feedback::Feedback,
+    /// The display language and its texts.
+    lang: Lang,
+    t: &'static Strings,
     shots: Option<Shots>,
     items: Vec<Item>,
     next_id: u64,
@@ -208,7 +215,7 @@ pub struct App {
     /// Whether to go on to the next waiting file when one finishes.
     run_active: bool,
     download: Option<DownloadRun>,
-    download_error: Option<String>,
+    download_error: Option<DownloadError>,
     /// Start transcribing once the download finishes.
     start_after_download: bool,
     /// Whether each model is on disk and whole: [Small, Large].
@@ -227,7 +234,6 @@ pub struct App {
 impl App {
     fn new(args: &[String], ctx: &egui::Context) -> Self {
         theme::apply(ctx);
-        theme::install_fonts(ctx);
         // For checking both looks without changing Windows' setting.
         if let Some(theme) = crate::shots::theme_from_args(args) {
             ctx.set_theme(theme);
@@ -236,11 +242,24 @@ impl App {
         let (jobs, events) = engine::spawn(ctx.clone());
         let (probe_tx, probe_rx) = channel();
         let settings = crate::settings::load();
+        // Screenshots are in English whatever Windows is set to.
+        let lang = if shots.is_some() {
+            Lang::En
+        } else {
+            settings.ui_language.unwrap_or_else(Lang::system)
+        };
+        theme::install_fonts(ctx, &[lang, Lang::system()]);
         let licensed = license::verify(&settings.license_key).is_some();
         let mut app = Self {
             settings,
             version: crate::update::current_version(),
-            feedback: Default::default(),
+            feedback: {
+                let mut feedback = crate::feedback::Feedback::default();
+                feedback.set_texts(lang.feedback_texts());
+                feedback
+            },
+            lang,
+            t: lang.strings(),
             shots,
             items: Vec::new(),
             next_id: 0,
@@ -289,6 +308,15 @@ impl App {
         if self.shots.is_none() {
             crate::settings::save(&self.settings);
         }
+    }
+
+    fn set_language(&mut self, lang: Lang, ctx: &egui::Context) {
+        self.feedback.set_texts(lang.feedback_texts());
+        self.lang = lang;
+        self.t = lang.strings();
+        theme::install_fonts(ctx, &[lang, Lang::system()]);
+        self.settings.ui_language = Some(lang);
+        self.save();
     }
 
     fn model(&self) -> Model {
@@ -342,15 +370,10 @@ impl App {
             paths.into_iter().partition(|p| transcript::is_media(p));
         self.notice = match skipped.as_slice() {
             [] => None,
-            [one] => Some(Notice {
-                text: format!(
-                    "Skipped {}: not an audio or video file.",
-                    one.file_name().unwrap_or_default().to_string_lossy()
-                ),
-            }),
-            many => Some(Notice {
-                text: format!("Skipped {} files that aren't audio or video.", many.len()),
-            }),
+            [one] => Some(Notice::One(
+                one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            )),
+            many => Some(Notice::Many(many.len())),
         };
         let mut media: Vec<PathBuf> = media
             .into_iter()
@@ -390,8 +413,8 @@ impl App {
 
     fn choose_files(&mut self, ctx: &egui::Context) {
         let picked = rfd::FileDialog::new()
-            .set_title("Choose recordings or videos")
-            .add_filter("Audio and video", transcript::media_extensions())
+            .set_title(self.t.dialog_title)
+            .add_filter(self.t.dialog_filter, transcript::media_extensions())
             .pick_files();
         if let Some(paths) = picked {
             self.add_paths(paths, ctx);
@@ -502,7 +525,7 @@ impl App {
                 match probe {
                     Ok(seconds) => item.seconds = seconds,
                     Err(e) if item.state == ItemState::Waiting => {
-                        item.state = ItemState::Failed(Failure::from(e).message());
+                        item.state = ItemState::Failed(Failure::from(e));
                     }
                     Err(_) => {}
                 }
@@ -539,7 +562,7 @@ impl App {
                         item.state = match outcome {
                             Outcome::Done => ItemState::Done,
                             Outcome::Stopped => ItemState::Stopped,
-                            Outcome::Failed(f) => ItemState::Failed(f.message()),
+                            Outcome::Failed(f) => ItemState::Failed(f),
                         };
                     }
                     if self.running == Some(id) {
@@ -564,10 +587,10 @@ impl App {
                         self.start_next();
                     }
                 }
-                Ok(()) => self.download_error = Some(DownloadError::Damaged.message()),
+                Ok(()) => self.download_error = Some(DownloadError::Damaged),
                 Err(e) => {
                     self.start_after_download = false;
-                    self.download_error = Some(e.message());
+                    self.download_error = Some(e);
                 }
             }
         }
@@ -642,10 +665,7 @@ impl App {
             }
         }
         self.saved = None;
-        self.save_error = Some(format!(
-            "Couldn't save the file: {}.",
-            last_error.map(|e| e.to_string()).unwrap_or_default()
-        ));
+        self.save_error = Some(last_error.map(|e| e.to_string()).unwrap_or_default());
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -731,7 +751,7 @@ impl App {
             // Not captured for the Store: a download and a failed file.
             5 => {
                 self.ready = [false, false];
-                let id = add(self, "Screen recording 0921.mp4", 12.0, ItemState::Failed(Failure::NoAudio.message()));
+                let id = add(self, "Screen recording 0921.mp4", 12.0, ItemState::Failed(Failure::NoAudio));
                 add(self, "Voice memo.m4a", 3.0, ItemState::Waiting);
                 self.selected = Some(id);
                 let progress = Arc::new(DownloadProgress::default());
@@ -739,7 +759,7 @@ impl App {
                 progress.done.store(64 * model::MIB, std::sync::atomic::Ordering::Relaxed);
                 let (_tx, rx) = channel();
                 self.download = Some(DownloadRun { model: Model::Small, progress, result: rx });
-                self.notice = Some(Notice { text: "Skipped notes.docx: not an audio or video file.".to_owned() });
+                self.notice = Some(Notice::One("notes.docx".to_owned()));
             }
             // A queue in other languages with the larger model.
             3 => {
@@ -812,10 +832,10 @@ impl App {
             ui.set_min_size(size - vec2(34.0, 26.0));
             ui.set_max_width(size.x - 34.0);
             ui.horizontal(|ui| {
-                theme::section_label(ui, "Files", p);
+                theme::section_label(ui, self.t.files, p);
                 if !self.items.is_empty() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::link(ui, "Add files", p)
+                        if theme::link(ui, self.t.add_files, p)
                             .on_hover_text("Ctrl+O")
                             .clicked()
                             && self.shots.is_none()
@@ -846,19 +866,19 @@ impl App {
         let disc = Rect::from_center_size(c - vec2(0.0, 34.0), vec2(44.0, 44.0));
         ui.painter().rect_filled(disc, 22, if hot { p.surface } else { p.accent_soft });
         theme::paint_icon(ui.painter(), disc.center(), Icon::Plus, p.accent_text);
-        let title = if dragging { "Drop to add" } else { "Drop recordings or videos here" };
+        let title = if dragging { self.t.drop_to_add } else { self.t.drop_here };
         ui.painter().text(c + vec2(0.0, 6.0), Align2::CENTER_CENTER, title, theme::strong(), p.text);
         ui.painter().text(
             c + vec2(0.0, 28.0),
             Align2::CENTER_CENTER,
-            "or click to choose files",
+            self.t.or_click,
             theme::small(),
             p.accent_text,
         );
         ui.painter().text(
             c + vec2(0.0, 52.0),
             Align2::CENTER_CENTER,
-            "MP3, M4A, WAV, MP4, MOV, MKV and more",
+            self.t.formats_hint,
             theme::small(),
             p.muted,
         );
@@ -890,7 +910,7 @@ impl App {
                     } else if response.hovered() {
                         painter.rect_filled(rect, theme::CONTROL_RADIUS, p.hover);
                     }
-                    let (tone, status) = row_status(item);
+                    let (tone, status) = row_status(item, self.t);
                     let tile = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 16.0), vec2(32.0, 32.0));
                     theme::file_tile(painter, tile, item.video, tone, p);
                     let text_left = tile.right() + 10.0;
@@ -918,7 +938,7 @@ impl App {
                         let close = Rect::from_center_size(pos2(x, rect.center().y), vec2(28.0, 28.0));
                         if ui
                             .put(close, |ui: &mut egui::Ui| theme::icon_button(ui, Icon::Close, p))
-                            .on_hover_text("Remove from the list")
+                            .on_hover_text(self.t.remove_hint)
                             .clicked()
                         {
                             remove = Some(item.id);
@@ -928,7 +948,7 @@ impl App {
                             let again = Rect::from_center_size(pos2(x, rect.center().y), vec2(28.0, 28.0));
                             if ui
                                 .put(again, |ui: &mut egui::Ui| theme::icon_button(ui, Icon::Retry, p))
-                                .on_hover_text("Transcribe again")
+                                .on_hover_text(self.t.transcribe_again)
                                 .clicked()
                             {
                                 retry = Some(item.id);
@@ -941,6 +961,10 @@ impl App {
                 }
             });
         if let Some(notice) = &self.notice {
+            let text = match notice {
+                Notice::One(name) => fill(self.t.skipped_one, &[("name", name)]),
+                Notice::Many(n) => fill(self.t.skipped_many, &[("n", &n.to_string())]),
+            };
             ui.add_space(8.0);
             ui.horizontal_top(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
@@ -948,7 +972,7 @@ impl App {
                 let width = ui.available_width();
                 ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(width);
-                    ui.add(egui::Label::new(RichText::new(&notice.text).font(theme::small()).color(p.muted)).wrap());
+                    ui.add(egui::Label::new(RichText::new(text).font(theme::small()).color(p.muted)).wrap());
                 });
             });
         }
@@ -976,9 +1000,9 @@ impl App {
         let busy = self.busy();
         theme::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_label(ui, "Language", p);
+            theme::section_label(ui, self.t.speech_language, p);
             let current = if self.settings.language == "auto" {
-                "Detect automatically".to_owned()
+                self.t.detect_auto.to_owned()
             } else {
                 self.language_name(&self.settings.language)
             };
@@ -990,7 +1014,7 @@ impl App {
                     .selected_text(RichText::new(current).color(p.text))
                     .show_ui(ui, |ui| {
                         if ui
-                            .selectable_label(self.settings.language == "auto", "Detect automatically")
+                            .selectable_label(self.settings.language == "auto", self.t.detect_auto)
                             .clicked()
                         {
                             chosen = Some("auto".to_owned());
@@ -1011,9 +1035,9 @@ impl App {
             }
 
             ui.add_space(6.0);
-            theme::section_label(ui, "Speech model", p);
+            theme::section_label(ui, self.t.speech_model, p);
             let unlocked = license::unlocked(self.licensed);
-            let labels: Vec<String> = Model::ALL.iter().map(|m| m.label().to_owned()).collect();
+            let labels: Vec<String> = Model::ALL.iter().map(|m| self.t.model_label(*m).to_owned()).collect();
             let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
             let model = self.model();
             let index = Model::ALL.iter().position(|m| *m == model).unwrap_or(0);
@@ -1027,18 +1051,12 @@ impl App {
                 self.save();
             }
             let size = transcript::format_mb(model.approx_bytes());
-            let about = match model {
-                Model::Small => "Faster",
-                Model::Large => "Slower, more accurate",
-            };
-            let state = if self.model_ready(model) {
-                format!("{about}  ·  {size}, downloaded")
-            } else {
-                format!("{about}  ·  Downloads once, {size}")
-            };
+            let about = self.t.model_about(model);
+            let template = if self.model_ready(model) { self.t.model_ready } else { self.t.model_download };
+            let state = fill(template, &[("about", about), ("size", &size)]);
             ui.label(RichText::new(state).font(theme::small()).color(p.muted));
 
-            if theme::disclosure(ui, self.more_open, "More options", p) {
+            if theme::disclosure(ui, self.more_open, self.t.more_options, p) {
                 self.more_open = !self.more_open;
             }
             if self.more_open {
@@ -1048,16 +1066,16 @@ impl App {
                     .map(|m| std::fs::metadata(m.path()).map(|d| d.len()).unwrap_or(0))
                     .sum();
                 ui.horizontal(|ui| {
-                    if theme::link(ui, "Open models folder", p).clicked() {
+                    if theme::link(ui, self.t.open_models_folder, p).clicked() {
                         let dir = model::models_dir();
                         let _ = std::fs::create_dir_all(&dir);
                         let _ = std::process::Command::new("explorer").arg(&dir).spawn();
                     }
                     if on_disk > 0 && !busy {
                         ui.add_space(8.0);
-                        let label = format!("Delete models ({})", transcript::format_mb(on_disk));
+                        let label = fill(self.t.delete_models, &[("size", &transcript::format_mb(on_disk))]);
                         if theme::link(ui, &label, p)
-                            .on_hover_text("They download again the next time you transcribe.")
+                            .on_hover_text(self.t.delete_models_hint)
                             .clicked()
                         {
                             for m in Model::ALL {
@@ -1080,14 +1098,19 @@ impl App {
             let done = download.progress.done.load(std::sync::atomic::Ordering::Relaxed);
             let total = download.progress.total.load(std::sync::atomic::Ordering::Relaxed);
             let total = if total > 0 { total } else { download.model.approx_bytes() };
-            let title = format!("Downloading the {} model", download.model.label());
-            let detail = format!(
-                "{} of {}",
-                transcript::format_mb(done).trim_end_matches(" MB"),
-                transcript::format_mb(total)
+            let title = fill(
+                self.t.downloading_model,
+                &[("model", self.t.model_label(download.model))],
+            );
+            let detail = fill(
+                self.t.download_progress,
+                &[
+                    ("a", transcript::format_mb(done).trim_end_matches(" MB")),
+                    ("b", &transcript::format_mb(total)),
+                ],
             );
             let fraction = download.progress.fraction();
-            if self.status_panel(ui, p, &title, &detail, fraction, time, "Stop download") {
+            if self.status_panel(ui, p, &title, &detail, fraction, time, self.t.stop_download) {
                 self.stop();
             }
             return;
@@ -1098,22 +1121,25 @@ impl App {
             let position = self.items.iter().filter(|i| i.state != ItemState::Waiting).count();
             let total = position + self.waiting();
             let title = if total > 1 {
-                format!("Transcribing file {position} of {total}")
+                fill(
+                    self.t.transcribing_file,
+                    &[("a", &position.to_string()), ("b", &total.to_string())],
+                )
             } else {
-                "Transcribing".to_owned()
+                self.t.transcribing.to_owned()
             };
             let detail = match (item.time_left(), item.progress.fraction()) {
-                (Some(left), _) => transcript::format_remaining(left),
-                (None, Some(f)) if f > 0.0 => "Working out the time left".to_owned(),
-                _ => "Loading the model and listening".to_owned(),
+                (Some(left), _) => transcript::format_remaining(left, self.t),
+                (None, Some(f)) if f > 0.0 => self.t.working_out.to_owned(),
+                _ => self.t.loading.to_owned(),
             };
             let fraction = item.progress.fraction();
-            if self.status_panel(ui, p, &title, &detail, fraction, time, "Stop") {
+            if self.status_panel(ui, p, &title, &detail, fraction, time, self.t.stop) {
                 self.stop();
             }
             return;
         }
-        if let Some(error) = self.download_error.clone() {
+        if let Some(error) = self.download_error.as_ref().map(|e| self.t.download_error(e)) {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                 theme::paint_icon(ui.painter(), rect.center(), Icon::Alert, p.error);
@@ -1124,13 +1150,13 @@ impl App {
         let waiting = self.waiting();
         let model = self.model();
         let label = if self.download_error.is_some() {
-            "Try again".to_owned()
+            self.t.try_again.to_owned()
         } else if !self.model_ready(model) && waiting > 0 {
-            "Download model and transcribe".to_owned()
+            self.t.download_and_transcribe.to_owned()
         } else if waiting > 1 {
-            format!("Transcribe {waiting} files")
+            fill(self.t.transcribe_n, &[("n", &waiting.to_string())])
         } else {
-            "Transcribe".to_owned()
+            self.t.transcribe.to_owned()
         };
         let enabled = waiting > 0;
         let response = theme::primary(ui, &label, enabled, width, p);
@@ -1174,7 +1200,7 @@ impl App {
                 ui.label(RichText::new(detail).font(theme::small()).color(p.muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::icon_text_button(ui, Icon::Stop, stop, p)
-                        .on_hover_text("The text so far is kept.")
+                        .on_hover_text(self.t.stop_hint)
                         .clicked()
                     {
                         stopped = true;
@@ -1197,8 +1223,8 @@ impl App {
                     self.empty_state(
                         ui,
                         p,
-                        "Your transcript appears here",
-                        "Add a recording or video on the left, then press Transcribe. It all happens on this PC, with no time limit.",
+                        self.t.empty_title,
+                        self.t.empty_body,
                     );
                     return;
                 };
@@ -1209,27 +1235,27 @@ impl App {
                 let Some(item) = self.item(id) else { return };
                 let has_text = item.has_text();
                 match (&item.state, has_text) {
-                    (ItemState::Failed(message), false) => {
-                        let message = message.clone();
+                    (ItemState::Failed(failure), false) => {
+                        let message = self.t.failure(failure);
                         self.failed_state(ui, p, &message);
                     }
                     (ItemState::Waiting, _) => self.empty_state(
                         ui,
                         p,
-                        "Ready to transcribe",
-                        "Press Transcribe to start. The text appears here as it is heard, and you can stop at any point and keep it.",
+                        self.t.ready_title,
+                        self.t.ready_body,
                     ),
                     (ItemState::Running, false) => self.empty_state(
                         ui,
                         p,
-                        "Listening",
-                        "The first lines appear here once the first stretch of speech has been heard.",
+                        self.t.listening_title,
+                        self.t.listening_body,
                     ),
                     (ItemState::Done | ItemState::Stopped, false) => self.empty_state(
                         ui,
                         p,
-                        "No speech found",
-                        "Nothing in this file sounded like speech. If it does have speech, try choosing its language.",
+                        self.t.no_speech_title,
+                        self.t.no_speech_body,
                     ),
                     _ => {
                         let bar_height = 46.0;
@@ -1250,23 +1276,23 @@ impl App {
     fn transcript_header(&mut self, ui: &mut egui::Ui, p: Palette, id: u64) {
         let Some(item) = self.item(id) else { return };
         let (tone, pill) = match &item.state {
-            ItemState::Waiting => (Tone::Neutral, "Waiting"),
-            ItemState::Running => (Tone::Accent, "Transcribing"),
-            ItemState::Done => (Tone::Success, "Done"),
-            ItemState::Stopped => (Tone::Warn, "Stopped early"),
-            ItemState::Failed(_) => (Tone::Error, "Failed"),
+            ItemState::Waiting => (Tone::Neutral, self.t.waiting),
+            ItemState::Running => (Tone::Accent, self.t.transcribing),
+            ItemState::Done => (Tone::Success, self.t.done),
+            ItemState::Stopped => (Tone::Warn, self.t.stopped_early),
+            ItemState::Failed(_) => (Tone::Error, self.t.failed),
         };
         let mut details = Vec::new();
         if let Some(seconds) = item.seconds {
-            details.push(transcript::format_length(seconds));
+            details.push(transcript::format_length(seconds, self.t));
         }
         if let Some(code) = &item.language {
             let name = self.language_name(code);
-            details.push(if item.detected { format!("{name}, detected") } else { name });
+            details.push(if item.detected { fill(self.t.detected, &[("name", &name)]) } else { name });
         }
         if item.has_text() {
             let words: usize = item.paragraphs.iter().map(|p| p.text.split_whitespace().count()).sum();
-            details.push(format!("{} words", group_thousands(words)));
+            details.push(fill(self.t.words, &[("n", &group_thousands(words))]));
         }
         let name = item.name.clone();
         let has_text = item.has_text();
@@ -1295,7 +1321,7 @@ impl App {
             if has_text {
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     ui.vertical(|ui| {
-                        let response = theme::search_field(ui, search_id(), &mut self.search, search_width, p);
+                        let response = theme::search_field(ui, search_id(), &mut self.search, search_width, self.t.search, p);
                         if response.changed() {
                             self.match_index = 0;
                             self.scroll_to_match = true;
@@ -1319,9 +1345,15 @@ impl App {
                         }
                         if !self.search.trim().is_empty() {
                             let text = if matches == 0 {
-                                "No matches".to_owned()
+                                self.t.no_matches.to_owned()
                             } else {
-                                format!("{} of {}  ·  Enter for next", self.match_index.min(matches - 1) + 1, matches)
+                                fill(
+                                    self.t.match_of,
+                                    &[
+                                        ("a", &(self.match_index.min(matches - 1) + 1).to_string()),
+                                        ("b", &matches.to_string()),
+                                    ],
+                                )
                             };
                             ui.label(RichText::new(text).font(theme::small()).color(p.muted));
                         }
@@ -1393,18 +1425,18 @@ impl App {
     fn export_bar(&mut self, ui: &mut egui::Ui, p: Palette) {
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            if theme::icon_text_button(ui, Icon::Copy, "Copy all", p)
-                .on_hover_text("Copies the text without times (Ctrl+Shift+C)")
+            if theme::icon_text_button(ui, Icon::Copy, self.t.copy_all, p)
+                .on_hover_text(self.t.copy_hint)
                 .clicked()
             {
                 self.copy_all(&ctx);
             }
             ui.add_space(12.0);
-            ui.label(RichText::new("Save as").font(theme::small()).color(p.muted));
+            ui.label(RichText::new(self.t.save_as).font(theme::small()).color(p.muted));
             for (label, ext, tip) in [
-                ("Text", "txt", "Paragraphs with times (Ctrl+S)"),
-                ("SRT", "srt", "Subtitles for video players and editors"),
-                ("VTT", "vtt", "Subtitles for web video"),
+                (self.t.fmt_text, "txt", self.t.tip_txt),
+                ("SRT", "srt", self.t.tip_srt),
+                ("VTT", "vtt", self.t.tip_vtt),
             ] {
                 if ui
                     .add(theme::secondary_button(p, label))
@@ -1417,7 +1449,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(saved) = &self.saved {
                     let path = saved.path.clone();
-                    if theme::link(ui, "Show in folder", p).clicked() {
+                    if theme::link(ui, self.t.show_in_folder, p).clicked() {
                         show_in_folder(&path);
                     }
                     let kind = path
@@ -1426,7 +1458,7 @@ impl App {
                         .unwrap_or_default();
                     let galley = theme::truncated(
                         ui.painter(),
-                        &format!("Saved as {kind}"),
+                        &fill(self.t.saved_as, &[("kind", &kind)]),
                         theme::small(),
                         p.success,
                         (ui.available_width() - 24.0).max(40.0),
@@ -1438,7 +1470,8 @@ impl App {
                     let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                     theme::paint_icon(ui.painter(), icon.center(), Icon::Check, p.success);
                 } else if let Some(error) = &self.save_error {
-                    ui.label(RichText::new(error).font(theme::small()).color(p.error));
+                    let text = fill(self.t.save_failed, &[("error", error)]);
+                    ui.label(RichText::new(text).font(theme::small()).color(p.error));
                 }
             });
         });
@@ -1467,7 +1500,7 @@ impl App {
         ui.painter().text(
             centre + vec2(0.0, 54.0),
             Align2::CENTER_CENTER,
-            "This file couldn't be transcribed",
+            self.t.failed_title,
             theme::card_title(),
             p.text,
         );
@@ -1482,9 +1515,9 @@ impl App {
         let p = theme::palette(ui.ctx());
         ui.horizontal(|ui| {
             let mut auto_update = self.settings.auto_update;
-            let label = egui::RichText::new("Automatically update").font(theme::small()).color(p.muted);
+            let label = egui::RichText::new(self.t.auto_update).font(theme::small()).color(p.muted);
             if theme::checkbox(ui, &mut auto_update, label)
-                .on_hover_text("Checks for new versions about once a day and installs them in the background.")
+                .on_hover_text(self.t.auto_update_hint)
                 .changed()
             {
                 self.settings.auto_update = auto_update;
@@ -1498,6 +1531,19 @@ impl App {
                 );
                 ui.add_space(8.0);
                 self.feedback.link(ui);
+                let mut chosen = self.lang;
+                egui::ComboBox::from_id_salt("ui-language")
+                    .selected_text(RichText::new(self.lang.name()).small())
+                    .show_ui(ui, |ui| {
+                        for lang in Lang::ALL {
+                            ui.selectable_value(&mut chosen, lang, lang.name());
+                        }
+                    })
+                    .response
+                    .on_hover_text(self.t.interface_language);
+                if chosen != self.lang {
+                    self.set_language(chosen, ui.ctx());
+                }
             });
         });
     }
@@ -1508,24 +1554,24 @@ fn search_id() -> egui::Id {
 }
 
 /// What a file row says under its name.
-fn row_status(item: &Item) -> (Tone, String) {
-    let length = item.seconds.map(transcript::format_length);
+fn row_status(item: &Item, t: &Strings) -> (Tone, String) {
+    let length = item.seconds.map(|s| transcript::format_length(s, t));
     let with_length = |text: &str| match &length {
         Some(l) => format!("{l}  ·  {text}"),
         None => text.to_owned(),
     };
     match &item.state {
-        ItemState::Waiting => (Tone::Neutral, with_length("Waiting")),
+        ItemState::Waiting => (Tone::Neutral, with_length(t.waiting)),
         ItemState::Running => {
             let text = match item.progress.fraction() {
                 Some(f) => format!("{}%", (f * 100.0).floor() as u32),
-                None => "Starting".to_owned(),
+                None => t.starting.to_owned(),
             };
             (Tone::Accent, text)
         }
-        ItemState::Done => (Tone::Success, with_length("Done")),
-        ItemState::Stopped => (Tone::Warn, with_length("Stopped early, text kept")),
-        ItemState::Failed(_) => (Tone::Error, with_length("Couldn't transcribe")),
+        ItemState::Done => (Tone::Success, with_length(t.done)),
+        ItemState::Stopped => (Tone::Warn, with_length(t.stopped_kept)),
+        ItemState::Failed(_) => (Tone::Error, with_length(t.couldnt_transcribe)),
     }
 }
 
@@ -1754,12 +1800,12 @@ mod tests {
     fn rows_say_where_each_file_is() {
         let mut item = Item::new(1, PathBuf::from("talk.mp3"));
         item.seconds = Some(42.0 * 60.0);
-        assert_eq!(row_status(&item), (Tone::Neutral, "42 min  ·  Waiting".to_owned()));
+        assert_eq!(row_status(&item, Lang::En.strings()), (Tone::Neutral, "42 min  ·  Waiting".to_owned()));
         item.state = ItemState::Running;
         item.progress.set_fraction(0.415);
-        assert_eq!(row_status(&item), (Tone::Accent, "41%".to_owned()));
-        item.state = ItemState::Failed("x".into());
-        assert_eq!(row_status(&item).0, Tone::Error);
+        assert_eq!(row_status(&item, Lang::En.strings()), (Tone::Accent, "41%".to_owned()));
+        item.state = ItemState::Failed(Failure::NoAudio);
+        assert_eq!(row_status(&item, Lang::En.strings()).0, Tone::Error);
     }
 
     #[test]

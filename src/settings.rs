@@ -23,6 +23,9 @@ pub struct Settings {
     /// tier).
     #[serde(default)]
     pub license_key: String,
+    /// Display language; `None` follows Windows.
+    #[serde(default)]
+    pub ui_language: Option<crate::i18n::Lang>,
 }
 
 fn default_true() -> bool {
@@ -45,6 +48,7 @@ impl Default for Settings {
             language: default_language(),
             model: default_model(),
             license_key: String::new(),
+            ui_language: None,
         }
     }
 }

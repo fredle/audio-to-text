@@ -13,6 +13,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::i18n::Lang;
+
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind, TextStyle, Theme, Vec2, pos2, vec2,
@@ -74,7 +76,7 @@ pub fn rule(ui: &mut egui::Ui, p: Palette) {
 }
 
 /// A one-line text field with a search icon inside, on a surface.
-pub fn search_field(ui: &mut egui::Ui, id: egui::Id, text: &mut String, width: f32, p: Palette) -> egui::Response {
+pub fn search_field(ui: &mut egui::Ui, id: egui::Id, text: &mut String, width: f32, hint: &str, p: Palette) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(width, CONTROL_HEIGHT), Sense::hover());
     let focused = ui.memory(|m| m.has_focus(id));
     ui.painter().rect(
@@ -89,7 +91,7 @@ pub fn search_field(ui: &mut egui::Ui, id: egui::Id, text: &mut String, width: f
     let edit = egui::TextEdit::singleline(text)
         .id(id)
         .frame(egui::Frame::NONE)
-        .hint_text(egui::RichText::new("Search").color(p.muted))
+        .hint_text(egui::RichText::new(hint).color(p.muted))
         .font(body())
         .text_color(p.text)
         .vertical_align(egui::Align::Center)
@@ -264,17 +266,22 @@ pub fn apply(ctx: &egui::Context) {
 /// Uses Windows' Segoe UI for the interface, so the app looks at home, with
 /// Windows' East Asian fonts behind it so file names in any script show.
 /// egui's built-in fonts stay as the last fallback.
-pub fn install_fonts(ctx: &egui::Context) {
+pub fn install_fonts(ctx: &egui::Context, languages: &[Lang]) {
     let fonts_dir = PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()))
         .join("Fonts");
     let mut fonts = egui::FontDefinitions::default();
-    let add = |fonts: &mut egui::FontDefinitions, file: &str| -> bool {
+    let add = |fonts: &mut egui::FontDefinitions, file: &str, shift: f32| -> bool {
+        if fonts.font_data.contains_key(file) {
+            return true;
+        }
         let Ok(bytes) = std::fs::read(fonts_dir.join(file)) else {
             return false;
         };
-        fonts
-            .font_data
-            .insert(file.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+        let data = egui::FontData::from_owned(bytes).tweak(egui::FontTweak {
+            y_offset_factor: shift,
+            ..Default::default()
+        });
+        fonts.font_data.insert(file.to_owned(), Arc::new(data));
         true
     };
 
@@ -283,17 +290,36 @@ pub fn install_fonts(ctx: &egui::Context) {
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    if add(&mut fonts, "segoeui.ttf") {
+    if add(&mut fonts, "segoeui.ttf", 0.0) {
         regular.insert(0, "segoeui.ttf".to_owned());
     }
     let mut strong = regular.clone();
-    if add(&mut fonts, "seguisb.ttf") {
+    if add(&mut fonts, "seguisb.ttf", 0.0) {
         strong.insert(0, "seguisb.ttf".to_owned());
     }
+    for lang in languages {
+        // The shift puts mixed text on one baseline: some of these fonts sit
+        // higher on the line than the Latin font.
+        let found = lang
+            .system_fonts()
+            .iter()
+            .find(|(file, shift)| add(&mut fonts, file, *shift));
+        if let Some((file, _)) = found {
+            for list in [&mut regular, &mut strong] {
+                if !list.iter().any(|name| name == file) {
+                    list.push((*file).to_owned());
+                }
+            }
+        }
+    }
+    // File names in any East Asian script show whatever the display language.
     for file in ["YuGothR.ttc", "msyh.ttc", "malgun.ttf"] {
-        if add(&mut fonts, file) {
-            regular.push(file.to_owned());
-            strong.push(file.to_owned());
+        if add(&mut fonts, file, 0.0) {
+            for list in [&mut regular, &mut strong] {
+                if !list.iter().any(|name| name == file) {
+                    list.push(file.to_owned());
+                }
+            }
         }
     }
     fonts.families.insert(FontFamily::Proportional, regular);

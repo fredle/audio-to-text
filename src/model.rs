@@ -41,13 +41,6 @@ impl Model {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Model::Small => "Small",
-            Model::Large => "Large",
-        }
-    }
-
     /// How it is saved in settings.
     pub fn key(self) -> &'static str {
         match self {
@@ -164,19 +157,6 @@ pub enum DownloadError {
     /// What arrived is not a whole model; it was deleted.
     Damaged,
     Cancelled,
-}
-
-impl DownloadError {
-    pub fn message(&self) -> String {
-        match self {
-            DownloadError::Network(_) => {
-                "The download stopped. Check your internet connection and try again; it picks up where it left off.".to_owned()
-            }
-            DownloadError::Disk(e) => format!("Couldn't save the model to this PC: {e}. Free some disk space and try again."),
-            DownloadError::Damaged => "The downloaded model was damaged, so it was deleted. Try again to download it fresh.".to_owned(),
-            DownloadError::Cancelled => "Download stopped. Try again to pick up where it left off.".to_owned(),
-        }
-    }
 }
 
 fn disk(e: std::io::Error) -> DownloadError {

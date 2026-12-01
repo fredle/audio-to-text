@@ -20,7 +20,7 @@ velopack = "1.2"
 # whisper.cpp, CPU only: the speech recognition itself.
 whisper-rs = "0.16.0"
 # Media Foundation, to decode audio and video with Windows' own codecs.
-windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Foundation"] }
+windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Foundation", "Win32_Globalization"] }
 
 [profile.release]
 opt-level = "s"

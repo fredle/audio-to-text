@@ -11,6 +11,7 @@ mod app;
 mod feedback;
 mod decode;
 mod engine;
+mod i18n;
 mod license;
 mod model;
 mod settings;
