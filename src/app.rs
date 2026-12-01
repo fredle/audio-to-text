@@ -243,7 +243,7 @@ impl App {
         let (probe_tx, probe_rx) = channel();
         let settings = crate::settings::load();
         // Screenshots are in English whatever Windows is set to.
-        let lang = if shots.is_some() {
+        let lang = if shots.is_some() && !args.iter().any(|a| a == "--lang") {
             Lang::En
         } else {
             settings.ui_language.unwrap_or_else(Lang::system)
@@ -1456,19 +1456,24 @@ impl App {
                         .extension()
                         .map(|e| e.to_string_lossy().to_uppercase())
                         .unwrap_or_default();
-                    let galley = theme::truncated(
-                        ui.painter(),
-                        &fill(self.t.saved_as, &[("kind", &kind)]),
-                        theme::small(),
-                        p.success,
-                        (ui.available_width() - 24.0).max(40.0),
-                    );
-                    let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                    ui.painter().galley(rect.min, galley, p.success);
-                    ui.interact(rect, egui::Id::new("saved-path"), Sense::hover())
-                        .on_hover_text(path.display().to_string());
+                    let text = fill(self.t.saved_as, &[("kind", &kind)]);
+                    let full = ui.painter().layout_no_wrap(text.clone(), theme::small(), p.success);
+                    // When the sentence will not fit beside the buttons, keep
+                    // the tick and show the sentence as its tooltip.
+                    let fits = full.size().x <= ui.available_width() - 24.0;
+                    if fits {
+                        let (rect, _) = ui.allocate_exact_size(full.size(), Sense::hover());
+                        ui.painter().galley(rect.min, full, p.success);
+                        ui.interact(rect, egui::Id::new("saved-path"), Sense::hover())
+                            .on_hover_text(path.display().to_string());
+                    }
                     let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                     theme::paint_icon(ui.painter(), icon.center(), Icon::Check, p.success);
+                    if !fits {
+                        ui.interact(icon, egui::Id::new("saved-path"), Sense::hover())
+                            .on_hover_text(format!("{}
+{}", text, path.display()));
+                    }
                 } else if let Some(error) = &self.save_error {
                     let text = fill(self.t.save_failed, &[("error", error)]);
                     ui.label(RichText::new(text).font(theme::small()).color(p.error));
