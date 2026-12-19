@@ -833,17 +833,15 @@ impl App {
             ui.set_max_width(size.x - 34.0);
             ui.horizontal(|ui| {
                 theme::section_label(ui, self.t.files, p);
-                if !self.items.is_empty() {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::link(ui, self.t.add_files, p)
-                            .on_hover_text("Ctrl+O")
-                            .clicked()
-                            && self.shots.is_none()
-                        {
-                            self.choose_files(&ctx);
-                        }
-                    });
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::link(ui, self.t.add_files, p)
+                        .on_hover_text(self.t.key_open)
+                        .clicked()
+                        && self.shots.is_none()
+                    {
+                        self.choose_files(&ctx);
+                    }
+                });
             });
             ui.add_space(4.0);
             if self.items.is_empty() {
@@ -857,7 +855,9 @@ impl App {
     fn drop_zone(&mut self, ui: &mut egui::Ui, p: Palette, dragging: bool) {
         let height = (ui.available_height() - 4.0).max(120.0);
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-        let hot = dragging || response.hovered();
+        let area_name = format!("{}. {}", self.t.add_files, self.t.or_click);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, area_name.clone()));
+        let hot = dragging || response.hovered() || response.has_focus();
         if hot {
             ui.painter().rect_filled(rect, theme::CARD_RADIUS, p.accent_soft);
         }
@@ -914,7 +914,12 @@ impl App {
                     let tile = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 16.0), vec2(32.0, 32.0));
                     theme::file_tile(painter, tile, item.video, tone, p);
                     let text_left = tile.right() + 10.0;
-                    let actions = if response.hovered() && item.state != ItemState::Running { 60.0 } else { 8.0 };
+                    let show_actions = (response.hovered() || selected || response.has_focus())
+                        && item.state != ItemState::Running
+                        && !self.busy_with(item.id);
+                    let row_name = item.name.clone();
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, row_name.clone()));
+                    let actions = if show_actions { 60.0 } else { 8.0 };
                     let text_width = rect.right() - actions - text_left;
                     let name = theme::truncated(painter, &item.name, theme::body(), p.text, text_width);
                     painter.galley(pos2(text_left, rect.top() + 8.0), name, p.text);
@@ -933,12 +938,13 @@ impl App {
                     }
                     let status = theme::truncated(painter, &status, theme::small(), status_color, text_width - (status_left - text_left));
                     painter.galley(pos2(status_left, rect.top() + 29.0), status, status_color);
-                    if response.hovered() && item.state != ItemState::Running && !self.busy_with(item.id) {
+                    if show_actions {
                         let mut x = rect.right() - 20.0;
                         let close = Rect::from_center_size(pos2(x, rect.center().y), vec2(28.0, 28.0));
                         if ui
                             .put(close, |ui: &mut egui::Ui| theme::icon_button(ui, Icon::Close, p))
                             .on_hover_text(self.t.remove_hint)
+                            .widget_info_then(|| format!("{}: {}", self.t.remove_hint, item.name))
                             .clicked()
                         {
                             remove = Some(item.id);
@@ -949,6 +955,7 @@ impl App {
                             if ui
                                 .put(again, |ui: &mut egui::Ui| theme::icon_button(ui, Icon::Retry, p))
                                 .on_hover_text(self.t.transcribe_again)
+                                .widget_info_then(|| format!("{}: {}", self.t.transcribe_again, item.name))
                                 .clicked()
                             {
                                 retry = Some(item.id);
@@ -1152,7 +1159,8 @@ impl App {
         let label = if self.download_error.is_some() {
             self.t.try_again.to_owned()
         } else if !self.model_ready(model) && waiting > 0 {
-            self.t.download_and_transcribe.to_owned()
+            let size = transcript::format_mb(model.approx_bytes());
+            fill(self.t.download_and_transcribe, &[("size", &size)])
         } else if waiting > 1 {
             fill(self.t.transcribe_n, &[("n", &waiting.to_string())])
         } else {
@@ -1160,7 +1168,7 @@ impl App {
         };
         let enabled = waiting > 0;
         let response = theme::primary(ui, &label, enabled, width, p);
-        if response.on_hover_text("Ctrl+Enter").clicked() {
+        if response.on_hover_text(self.t.key_start).clicked() {
             self.start(&ctx);
         }
     }
@@ -1820,5 +1828,17 @@ mod tests {
         let texts: Vec<&str> = job.sections.iter().map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0]).collect();
         assert_eq!(texts, ["a ", "budget", " and a ", "budget", ""]);
         assert_eq!(job.sections[3].format.background, p.accent);
+    }
+}
+
+/// Gives an icon-only button a spoken name for screen readers.
+trait WidgetInfoThen {
+    fn widget_info_then(self, label: impl Fn() -> String) -> Self;
+}
+
+impl WidgetInfoThen for egui::Response {
+    fn widget_info_then(self, label: impl Fn() -> String) -> Self {
+        self.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label()));
+        self
     }
 }
