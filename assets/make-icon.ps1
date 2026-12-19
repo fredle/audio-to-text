@@ -1,4 +1,4 @@
-# Draws this app's icon and writes, next to this script:
+﻿# Draws this app's icon and writes, next to this script:
 #   app.ico            the app icon: rounded tile, multi-size PNG-in-ICO
 #   store-logo.png     the Store's 1:1 logo, 1080 px, full-bleed square
 #   icon-preview.png   the tile at 256 px, to look at
@@ -13,8 +13,8 @@ Add-Type -AssemblyName System.Drawing
 
 # The tile's gradient, top-left to bottom-right: the app's accent, lighter to
 # deeper. Keep them close in hue; the mark on top is white.
-$TileTop    = [System.Drawing.Color]::FromArgb(255, 24, 160, 180)
-$TileBottom = [System.Drawing.Color]::FromArgb(255, 5, 97, 111)
+$TileTop    = [System.Drawing.Color]::FromArgb(255, 27, 38, 59)
+$TileBottom = [System.Drawing.Color]::FromArgb(255, 27, 38, 59)
 
 function New-RoundRect([single]$x, [single]$y, [single]$w, [single]$h, [single]$r) {
     $p = [System.Drawing.Drawing2D.GraphicsPath]::new()
@@ -36,39 +36,26 @@ function New-RoundRect([single]$x, [single]$y, [single]$w, [single]$h, [single]$
 # into a document. The bars are holes (even-odd fill), so the tile shows
 # through them.
 function Draw-Mark($g, [single]$left, [single]$top, [single]$size) {
-    $path = [System.Drawing.Drawing2D.GraphicsPath]::new([System.Drawing.Drawing2D.FillMode]::Alternate)
-    $pageW = $size * 0.70
-    $pageH = $size * 0.96
-    $pageX = $left + ($size - $pageW) / 2
-    $pageY = $top + ($size - $pageH) / 2
-    # The page, with its top-right corner cut off like a file.
-    $r = $size * 0.11
-    $d = 2 * $r
-    $c = $size * 0.24
-    $page = [System.Drawing.Drawing2D.GraphicsPath]::new()
-    $page.AddLine($pageX + $r, $pageY, $pageX + $pageW - $c, $pageY)
-    $page.AddLine($pageX + $pageW - $c, $pageY, $pageX + $pageW, $pageY + $c)
-    $page.AddLine($pageX + $pageW, $pageY + $c, $pageX + $pageW, $pageY + $pageH - $r)
-    $page.AddArc($pageX + $pageW - $d, $pageY + $pageH - $d, $d, $d, 0, 90)
-    $page.AddArc($pageX, $pageY + $pageH - $d, $d, $d, 90, 90)
-    $page.AddArc($pageX, $pageY, $d, $d, 180, 90)
-    $page.CloseFigure()
-    $path.AddPath($page, $false)
-    $barW = $size * 0.12
-    $gap = $size * 0.07
-    $heights = @(0.30, 0.54, 0.38)
-    $total = 3 * $barW + 2 * $gap
-    $x = $pageX + ($pageW - $total) / 2
-    # A little below the middle, clear of the cut corner.
-    $cy = $pageY + $pageH * 0.55
-    foreach ($h in $heights) {
-        $bh = $size * $h
-        $path.AddPath((New-RoundRect $x ($cy - $bh / 2) $barW $bh ($barW / 2)), $false)
-        $x += $barW + $gap
+    # Flat two-colour mark: coral sound bars on the left turn into cream
+    # text lines on the right (speech becoming writing).
+    $coral = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(255, 255, 112, 67))
+    $cream = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(255, 243, 234, 216))
+    $barW = $size * 0.15; $gap = $size * 0.07
+    $x0 = $left; $cy = $top + $size / 2
+    $hs = @(0.40, 0.90, 0.58)
+    for ($i = 0; $i -lt 3; $i++) {
+        $bh = $size * $hs[$i]
+        $g.FillPath($coral, (New-RoundRect ($x0 + $i * ($barW + $gap)) ($cy - $bh / 2) $barW $bh ($barW / 2)))
     }
-    $brush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::White)
-    $g.FillPath($brush, $path)
-    $brush.Dispose(); $path.Dispose()
+    $tx = $x0 + 3 * ($barW + $gap) + $size * 0.04
+    $tw = $left + $size - $tx
+    $lh = $size * 0.15
+    $ws = @(1.0, 0.8, 0.9)
+    for ($i = 0; $i -lt 3; $i++) {
+        $y = $cy + ($i - 1) * $size * 0.30 - $lh / 2
+        $g.FillPath($cream, (New-RoundRect $tx $y ($tw * $ws[$i]) $lh ($lh / 2)))
+    }
+    $coral.Dispose(); $cream.Dispose()
 }
 
 # ------------------------------------------------------- Factory plumbing
