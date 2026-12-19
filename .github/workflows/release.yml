@@ -4,13 +4,31 @@ on:
   push:
     tags:
       - "v*"
+  # Build-only run: compile and test, no signing, upload or Store steps.
+  workflow_dispatch:
 
 permissions:
   contents: write
   id-token: write
 
 jobs:
+  build-test:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --release
+        shell: pwsh
+      - name: Run tests
+        run: cargo test --release
+        shell: pwsh
+
   build-sign-release:
+    if: ${{ github.event_name == 'push' }}
     runs-on: windows-latest
     environment: release
 
